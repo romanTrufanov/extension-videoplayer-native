@@ -46,6 +46,9 @@ class Movie implements
 
 	boolean destroyed;
 
+	private volatile boolean isPrepared;
+	private volatile boolean pendingStart;
+
 
 	// Add more functions callback to C to convey messages
 	private native void videoIsReady(int id, int width, int height);
@@ -74,6 +77,8 @@ class Movie implements
 		Logger.log("Movie: setup()");
 
 		currentPosition = 0;
+		isPrepared = false;
+		pendingStart = false;
 
 		mediaPlayer = new MediaPlayer();
 		mediaPlayer.setScreenOnWhilePlaying(true);
@@ -102,6 +107,8 @@ class Movie implements
 				Logger.log("Movie: surfaceCreated");
 				if(destroyed)return;
 
+				instance.isPrepared = false;
+
 				try{
 					instance.mediaPlayer.setDisplay(holder);
 					instance.mediaPlayer.reset();
@@ -117,6 +124,7 @@ class Movie implements
 				Logger.log("Movie: surfaceDestroyed");
 				if(destroyed)return;
 
+				instance.isPrepared = false;
 				instance.currentPosition = instance.mediaPlayer.getCurrentPosition();
 				instance.mediaPlayer.reset();
 			}
@@ -231,6 +239,12 @@ class Movie implements
 			Logger.log(e.toString());
 		}
 
+		isPrepared = true;
+		if(pendingStart){
+			pendingStart = false;
+			startInternal();
+		}
+
 		videoIsReady(id, mediaPlayer.getVideoWidth(), mediaPlayer.getVideoHeight()); // Call into the native code
 	}
 
@@ -288,16 +302,66 @@ class Movie implements
 
 	public void start(){
 		Logger.log("Movie: Movie start()");
-		mediaPlayer.start();
+		final Movie instance = this;
+		activity.runOnUiThread(new Runnable() {
+			@Override
+			public void run() {
+				if(instance.destroyed)return;
+
+				if(instance.isPrepared){
+					instance.startInternal();
+				}else{
+					// prepare() was reset by a concurrent surface teardown (e.g. onPrepared's
+					// videoView.setSize() triggering a surface recreation); defer start until
+					// the pending prepareAsync() calls onPrepared() again.
+					instance.pendingStart = true;
+				}
+			}
+		});
+	}
+
+	private void startInternal(){
+		if(destroyed || mediaPlayer == null)return;
+		try{
+			mediaPlayer.start();
+		}catch(IllegalStateException e) {
+			Logger.log(e.toString());
+		}
 	}
 
 	public void stop(){
 		Logger.log("Movie: Movie stop()");
-		mediaPlayer.stop();
+		final Movie instance = this;
+		activity.runOnUiThread(new Runnable() {
+			@Override
+			public void run() {
+				if(instance.destroyed || instance.mediaPlayer == null)return;
+
+				instance.pendingStart = false;
+				try{
+					instance.mediaPlayer.stop();
+				}catch(IllegalStateException e) {
+					Logger.log(e.toString());
+				}
+			}
+		});
 	}
 
 	public void pause(){
 		Logger.log("Movie: Movie pause()");
-		mediaPlayer.pause();
+		final Movie instance = this;
+		activity.runOnUiThread(new Runnable() {
+			@Override
+			public void run() {
+				if(instance.destroyed || instance.mediaPlayer == null)return;
+
+				instance.pendingStart = false;
+				try{
+					instance.mediaPlayer.pause();
+				}catch(IllegalStateException e) {
+					Logger.log(e.toString());
+				}
+			}
+		});
 	}
 }
